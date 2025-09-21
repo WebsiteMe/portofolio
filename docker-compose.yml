@@ -1,0 +1,272 @@
+# docker-compose.yml
+version: '3.8'
+
+services:
+  # Frontend (Portfolio Website)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: portfolio_frontend
+    ports:
+      - "3000:80"
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - backend
+    networks:
+      - portfolio-network
+    restart: unless-stopped
+
+  # Backend API (Node.js + Express)
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: portfolio_backend
+    ports:
+      - "5000:5000"
+    environment:
+      - NODE_ENV=production
+      - PORT=5000
+      - MONGODB_URI=mongodb://portfolio_user:portfolio_password@mongodb:27017/portfolio_db
+      - JWT_SECRET=your_jwt_secret_here_change_this
+      - CORS_ORIGIN=http://localhost:3000
+    volumes:
+      - ./backend:/usr/src/app
+      - /usr/src/app/node_modules
+      - portfolio_uploads:/usr/src/app/uploads
+    depends_on:
+      - mongodb
+      - redis
+    networks:
+      - portfolio-network
+    restart: unless-stopped
+    command: npm run start
+
+  # MongoDB Database
+  mongodb:
+    image: mongo:6.0
+    container_name: portfolio_mongodb
+    ports:
+      - "27017:27017"
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=admin
+      - MONGO_INITDB_ROOT_PASSWORD=admin_password
+      - MONGO_INITDB_DATABASE=portfolio_db
+    volumes:
+      - portfolio_db_data:/data/db
+      - ./mongodb/init-mongo.js:/docker-entrypoint-initdb.d/init-mongo.js:ro
+      - ./mongodb/mongod.conf:/etc/mongod.conf:ro
+    networks:
+      - portfolio-network
+    restart: unless-stopped
+    command: mongod --config /etc/mongod.conf
+
+  # Redis for Caching & Sessions
+  redis:
+    image: redis:7-alpine
+    container_name: portfolio_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - portfolio_redis_data:/data
+      - ./redis/redis.conf:/etc/redis/redis.conf:ro
+    networks:
+      - portfolio-network
+    restart: unless-stopped
+    command: redis-server /etc/redis/redis.conf
+
+  # Nginx Reverse Proxy
+  nginx:
+    image: nginx:alpine
+    container_name: portfolio_nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/sites-enabled:/etc/nginx/sites-enabled:ro
+      - ./ssl:/etc/nginx/ssl:ro
+      - portfolio_uploads:/usr/share/nginx/uploads:ro
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - portfolio-network
+    restart: unless-stopped
+
+  # MongoDB Admin Interface
+  mongo-express:
+    image: mongo-express:latest
+    container_name: portfolio_mongo_express
+    ports:
+      - "8081:8081"
+    environment:
+      - ME_CONFIG_MONGODB_ADMINUSERNAME=admin
+      - ME_CONFIG_MONGODB_ADMINPASSWORD=admin_password
+      - ME_CONFIG_MONGODB_URL=mongodb://admin:admin_password@mongodb:27017/
+      - ME_CONFIG_BASICAUTH_USERNAME=admin
+      - ME_CONFIG_BASICAUTH_PASSWORD=admin123
+    depends_on:
+      - mongodb
+    networks:
+      - portfolio-network
+    restart: unless-stopped
+
+  # Redis Commander (Redis Admin)
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: portfolio_redis_commander
+    ports:
+      - "8082:8081"
+    environment:
+      - REDIS_HOSTS=local:redis:6379
+    depends_on:
+      - redis
+    networks:
+      - portfolio-network
+    restart: unless-stopped
+
+volumes:
+  portfolio_db_data:
+    driver: local
+  portfolio_redis_data:
+    driver: local
+  portfolio_uploads:
+    driver: local
+
+networks:
+  portfolio-network:
+    driver: bridge
+
+---
+# docker-compose.dev.yml (Development Override)
+version: '3.8'
+
+services:
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    volumes:
+      - ./frontend:/usr/src/app
+      - /usr/src/app/node_modules
+    ports:
+      - "3000:3000"
+    environment:
+      - CHOKIDAR_USEPOLLING=true
+    command: npm run dev
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.dev
+    volumes:
+      - ./backend:/usr/src/app
+      - /usr/src/app/node_modules
+    ports:
+      - "5000:5000"
+      - "9229:9229" # Debug port
+    environment:
+      - NODE_ENV=development
+      - DEBUG=portfolio:*
+    command: npm run dev
+
+  mongodb:
+    ports:
+      - "27017:27017"
+    
+  redis:
+    ports:
+      - "6379:6379"
+
+---
+# docker-compose.prod.yml (Production Override)
+version: '3.8'
+
+services:
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+    ports:
+      - "3000:80"
+    environment:
+      - NODE_ENV=production
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.prod
+    ports:
+      - "5000:5000"
+    environment:
+      - NODE_ENV=production
+    command: npm run start:prod
+
+  nginx:
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./ssl/fullchain.pem:/etc/nginx/ssl/fullchain.pem:ro
+      - ./ssl/privkey.pem:/etc/nginx/ssl/privkey.pem:ro
+
+---
+# .env file
+NODE_ENV=development
+PORT=5000
+MONGODB_URI=mongodb://portfolio_user:portfolio_password@localhost:27017/portfolio_db
+REDIS_URL=redis://localhost:6379
+JWT_SECRET=super_secret_jwt_key_change_this_in_production
+CORS_ORIGIN=http://localhost:3000
+
+# MongoDB Settings
+MONGO_INITDB_ROOT_USERNAME=admin
+MONGO_INITDB_ROOT_PASSWORD=admin_password
+MONGO_INITDB_DATABASE=portfolio_db
+
+# Upload Settings
+UPLOAD_PATH=/uploads
+MAX_FILE_SIZE=10485760
+
+# Email Settings (for contact form)
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=your-email@gmail.com
+SMTP_PASS=your-app-password
+
+# Production Settings
+DOMAIN=your-domain.com
+SSL_EMAIL=your-email@gmail.com
+
+---
+# Package.json scripts for easy management
+{
+  "name": "portfolio-docker-setup",
+  "version": "1.0.0",
+  "description": "Docker setup for Portfolio System",
+  "scripts": {
+    "dev": "docker-compose -f docker-compose.yml -f docker-compose.dev.yml up --build",
+    "dev:detach": "docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build",
+    "prod": "docker-compose -f docker-compose.yml -f docker-compose.prod.yml up --build",
+    "prod:detach": "docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build",
+    "stop": "docker-compose down",
+    "restart": "docker-compose restart",
+    "logs": "docker-compose logs -f",
+    "clean": "docker-compose down -v --remove-orphans",
+    "backup:db": "docker exec portfolio_mongodb mongodump --out /data/backup",
+    "restore:db": "docker exec portfolio_mongodb mongorestore /data/backup",
+    "shell:backend": "docker exec -it portfolio_backend /bin/bash",
+    "shell:frontend": "docker exec -it portfolio_frontend /bin/sh",
+    "shell:db": "docker exec -it portfolio_mongodb mongo",
+    "build:frontend": "docker build -t portfolio-frontend ./frontend",
+    "build:backend": "docker build -t portfolio-backend ./backend",
+    "health-check": "docker-compose ps"
+  },
+  "keywords": ["portfolio", "docker", "nodejs", "mongodb", "nginx"],
+  "author": "Your Name",
+  "license": "MIT"
+}
